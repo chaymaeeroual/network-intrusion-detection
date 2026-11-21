@@ -5,6 +5,8 @@ import os
 import sys
 import types
 from pathlib import Path
+from urllib.parse import unquote
+from unittest.mock import patch
 
 from pyspark.ml.classification import LogisticRegressionModel
 from pyspark.sql import SparkSession
@@ -27,6 +29,7 @@ spark = (
 )
 spark.conf.set("spark.sql.ansi.enabled", "false")
 spark.conf.set("spark.sql.session.timeZone", "UTC")
+spark.conf.set("spark.sql.legacy.timeParserPolicy", "CORRECTED")
 spark.sparkContext.setLogLevel("ERROR")
 
 
@@ -52,6 +55,7 @@ try:
         event("inf", "Infinity"),
         event("bad", "oops"),
         event("bad-time", timestamp="invalid"),
+        event("trailing-time", timestamp="2026-11-15 12:00:00 extra"),
         event(""),
         "{invalid",
         event("missing-duration", duration=None),
@@ -63,7 +67,7 @@ try:
     )
 
     model = LogisticRegressionModel.load(
-        str(root / "intrusion_lr_model")
+        unquote((root / "intrusion_lr_model").as_uri())
     )
 
     parsed = task_d.parse_events(messages)
@@ -79,11 +83,11 @@ try:
         and row.prediction in (0.0, 1.0)
         for row in result
     )
-    assert parsed.select(
+    assert parsed.filter(parsed.event_id == "number").select(
         date_format("event_ts", "yyyy-MM-dd HH:mm:ss")
     ).first()[0] == "2026-11-15 12:00:00"
 
-    assert task_d.KAFKA_TOPIC == "network-flows"
+    assert task_d.KAFKA_TOPIC == os.getenv("KAFKA_TOPIC", "network-flows")
 
     fake = types.ModuleType("task_c_test_adapter")
     calls = []
@@ -95,23 +99,16 @@ try:
     fake.transform = transform
     sys.modules[fake.__name__] = fake
 
-    os.environ["MODEL_ADAPTER"] = (
-        "task_c_test_adapter:transform"
-    )
-    assert task_d.predict(parsed) is parsed
-    assert calls == [task_d.MODEL_PATH]
-    del os.environ["MODEL_ADAPTER"]
+    with patch.dict(os.environ, {"MODEL_ADAPTER": "task_c_test_adapter:transform"}):
+        assert task_d.predict(parsed) is parsed
+        assert calls == [task_d.MODEL_PATH]
 
-    os.environ["MODEL_MODE"] = "task-c"
-    try:
-        task_d.predict(parsed)
-        raise AssertionError(
-            "Task C mode must require an adapter"
-        )
-    except RuntimeError as error:
-        assert "MODEL_ADAPTER" in str(error)
-    finally:
-        del os.environ["MODEL_MODE"]
+    with patch.dict(os.environ, {"MODEL_ADAPTER": "", "MODEL_MODE": "task-c"}):
+        try:
+            task_d.predict(parsed)
+            raise AssertionError("Task C mode must require an adapter")
+        except RuntimeError as error:
+            assert "MODEL_ADAPTER" in str(error)
 
     print(
         "PASS: input validation, temporary model, "

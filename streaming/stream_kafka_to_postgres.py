@@ -1,4 +1,5 @@
 import importlib
+import logging
 import os
 import uuid
 
@@ -11,8 +12,9 @@ from pyspark.sql.functions import (
     element_at,
     from_json,
     isnan,
-    to_timestamp,
+    lit,
     trim,
+    try_to_timestamp,
 )
 from pyspark.sql.types import (
     MapType,
@@ -56,7 +58,7 @@ def parse_events(messages):
         .select("data.*")
         .withColumn(
             "event_ts",
-            to_timestamp("event_ts", "yyyy-MM-dd HH:mm:ss"),
+            try_to_timestamp("event_ts", lit("yyyy-MM-dd HH:mm:ss")),
         )
         .filter(
             col("event_id").isNotNull()
@@ -139,33 +141,34 @@ def save_to_postgres(batch_df, batch_id):
 
     staging_table = "intrusion_predictions_stage_" + uuid.uuid4().hex
 
-    (
-        batch_df
-        .dropDuplicates(["event_id"])
-        .write
-        .format("jdbc")
-        .option("url", POSTGRES_URL)
-        .option("dbtable", staging_table)
-        .option("user", POSTGRES_USER)
-        .option("password", POSTGRES_PASSWORD)
-        .option("driver", "org.postgresql.Driver")
-        .mode("errorifexists")
-        .save()
-    )
-
+    driver_class = "org.postgresql.Driver"
     jvm = batch_df.sparkSession._jvm
-    connection = None
+    # Use Spark's registry to find the driver loaded via --packages.
+    registry = jvm.org.apache.spark.sql.execution.datasources.jdbc.DriverRegistry
+    registry.register(driver_class)
+    properties = jvm.java.util.Properties()
+    properties.setProperty("user", POSTGRES_USER)
+    properties.setProperty("password", POSTGRES_PASSWORD)
+    connection = registry.get(driver_class).connect(POSTGRES_URL, properties)
+
     statement = None
-
     try:
-        connection = jvm.java.sql.DriverManager.getConnection(
-            POSTGRES_URL,
-            POSTGRES_USER,
-            POSTGRES_PASSWORD,
-        )
-        connection.setAutoCommit(False)
         statement = connection.createStatement()
+        (
+            batch_df
+            .dropDuplicates(["event_id"])
+            .write
+            .format("jdbc")
+            .option("url", POSTGRES_URL)
+            .option("dbtable", staging_table)
+            .option("user", POSTGRES_USER)
+            .option("password", POSTGRES_PASSWORD)
+            .option("driver", driver_class)
+            .mode("errorifexists")
+            .save()
+        )
 
+        connection.setAutoCommit(False)
         statement.executeUpdate(
             "INSERT INTO intrusion_predictions "
             "(event_id, event_ts, actual_label, prediction) "
@@ -173,19 +176,25 @@ def save_to_postgres(batch_df, batch_id):
             "FROM " + staging_table + " "
             "ON CONFLICT (event_id) DO NOTHING"
         )
-
         statement.executeUpdate("DROP TABLE " + staging_table)
         connection.commit()
 
     except Exception:
-        if connection is not None:
+        try:
+            connection.setAutoCommit(False)
             connection.rollback()
+            if statement is not None:
+                statement.executeUpdate("DROP TABLE IF EXISTS " + staging_table)
+                connection.commit()
+        except Exception:
+            logging.exception("Could not remove staging table %s", staging_table)
         raise
 
     finally:
-        if statement is not None:
-            statement.close()
-        if connection is not None:
+        try:
+            if statement is not None:
+                statement.close()
+        finally:
             connection.close()
 
 
@@ -207,6 +216,7 @@ def main():
         os.getenv("EVENT_TIMEZONE", "UTC"),
     )
     spark.conf.set("spark.sql.ansi.enabled", "false")
+    spark.conf.set("spark.sql.legacy.timeParserPolicy", "CORRECTED")
 
     try:
         source = (

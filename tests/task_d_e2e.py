@@ -3,7 +3,9 @@
 Requires the agreed intrusion_predictions table, pandas,
 kafka-python, psycopg2 and Spark 3.5.7 with Kafka/JDBC dependencies.
 
-No target rows, checkpoints or volumes are deleted.
+Set TASK_D_TEST_WORK, POSTGRES_PASSWORD and TASK_D_SPARK_ARGS.
+Use a dedicated broker and database because the replay starts at the
+earliest offset and writes predictions for all available events.
 """
 import json
 import os
@@ -11,6 +13,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+from urllib.parse import unquote
 import uuid
 
 import psycopg2
@@ -21,30 +24,39 @@ sys.path.insert(0, str(root / "ingestion"))
 import producer as task_a
 
 
-work = Path(os.environ["TASK_D_TEST_WORK"]).resolve()
-work.mkdir(parents=True, exist_ok=True)
-
 run_id = uuid.uuid4().hex
+work = Path(os.environ["TASK_D_TEST_WORK"]).resolve() / run_id
+work.mkdir(parents=True)
+print(f"Test workspace: {work}", flush=True)
 checkpoint = work / ("checkpoint-" + run_id)
 
+pg_host = os.getenv("PGHOST", "localhost")
+pg_port = os.getenv("PGPORT", "5433")
+pg_database = os.getenv("PGDATABASE", "intrusion_db")
+kafka_server = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+
 connection = psycopg2.connect(
-    host=os.getenv("PGHOST", "localhost"),
-    port=os.getenv("PGPORT", "5433"),
-    dbname=os.getenv("PGDATABASE", "intrusion_db"),
+    host=pg_host,
+    port=pg_port,
+    dbname=pg_database,
     user=os.getenv("POSTGRES_USER", "intrusion_user"),
     password=os.environ["POSTGRES_PASSWORD"],
+    connect_timeout=10,
 )
 
-real_producer = task_a.create_producer(
-    os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-)
+connection.autocommit = True
+try:
+    real_producer = task_a.create_producer(kafka_server)
+except Exception:
+    connection.close()
+    raise
 captured = []
 
 
 class Capture:
     def send(self, topic, message):
         captured.append(message)
-        return real_producer.send(topic, message)
+        return real_producer.send(topic, message).get(timeout=30)
 
     def flush(self):
         real_producer.flush()
@@ -65,11 +77,23 @@ def run_stream(phase, checkpoint_path):
     environment = dict(
         os.environ,
         AVAILABLE_NOW="true",
-        CHECKPOINT_LOCATION=str(checkpoint_path),
+        CHECKPOINT_LOCATION=unquote(checkpoint_path.as_uri()),
+        KAFKA_BOOTSTRAP_SERVERS=kafka_server,
+        KAFKA_TOPIC=task_a.KAFKA_TOPIC,
+        POSTGRES_JDBC_URL=os.getenv(
+            "POSTGRES_JDBC_URL",
+            f"jdbc:postgresql://{pg_host}:{pg_port}/{pg_database}",
+        ),
+        MODEL_PATH=os.getenv(
+            "MODEL_PATH", unquote((root / "intrusion_lr_model").as_uri())
+        ),
     )
 
+    environment.pop("MODEL_ADAPTER", None)
+    environment["MODEL_MODE"] = "temporary"
+    default_submit = "spark-submit.cmd" if os.name == "nt" else "spark-submit"
     command = [
-        os.getenv("SPARK_SUBMIT", "spark-submit"),
+        os.getenv("SPARK_SUBMIT", default_submit),
         "--master",
         "local[2]",
         "--conf",
@@ -117,8 +141,7 @@ try:
     ]
 
     # Repeat the same UUID at another Kafka offset.
-    real_producer.send(task_a.KAFKA_TOPIC, captured[0])
-    real_producer.flush()
+    real_producer.send(task_a.KAFKA_TOPIC, captured[0]).get(timeout=30)
 
     run_stream("initial", checkpoint)
 
@@ -128,6 +151,11 @@ try:
     assert not rows_for(invalid_ids)
 
     original = sorted(rows_for(valid_ids))
+    assert len(original) == 2
+    assert {row[0]: row[1] for row in original} == dict(
+        zip(valid_ids, ["BENIGN", "DDoS"])
+    )
+    assert all(row[2] in (0.0, 1.0) for row in original)
     metadata = (checkpoint / "metadata").read_text()
 
     csv_path.write_text(
@@ -139,8 +167,7 @@ try:
     )
 
     new_id = captured[-1]["event_id"]
-    real_producer.send(task_a.KAFKA_TOPIC, captured[0])
-    real_producer.flush()
+    real_producer.send(task_a.KAFKA_TOPIC, captured[0]).get(timeout=30)
 
     run_stream("restart", checkpoint)
 
@@ -165,10 +192,11 @@ try:
         cursor.execute(
             "SELECT count(*) "
             "FROM information_schema.tables "
-            "WHERE table_name LIKE "
-            "'intrusion_predictions_stage_%'"
+            "WHERE table_schema = current_schema() "
+            "AND starts_with(table_name, 'intrusion_predictions_stage_')"
         )
         stages = cursor.fetchone()[0]
+    assert stages == 0, f"{stages} staging tables remain"
 
     result = {
         "status": "PASS",
@@ -185,5 +213,7 @@ try:
     print(json.dumps(result))
 
 finally:
-    real_producer.close()
-    connection.close()
+    try:
+        real_producer.close()
+    finally:
+        connection.close()
