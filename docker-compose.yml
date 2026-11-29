@@ -1,3 +1,10 @@
+
+x-spark-image: &spark-image
+  image: ids-spark:3.5.7
+  build:
+    context: ./infra
+    dockerfile: spark.Dockerfile
+
 services:
 
   # =========================
@@ -111,7 +118,7 @@ services:
   # SPARK - MASTER
   # =========================
   spark-master:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_master
     hostname: spark-master
     command: >
@@ -130,7 +137,7 @@ services:
   # SPARK - WORKER 1
   # =========================
   spark-worker1:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_worker1
     hostname: spark-worker1
     command: >
@@ -150,7 +157,7 @@ services:
   # SPARK - WORKER 2
   # =========================
   spark-worker2:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_worker2
     hostname: spark-worker2
     command: >
@@ -174,7 +181,7 @@ services:
   # Le dépôt est monté dans /opt/app : plus besoin de docker cp.
   # Les réglages (mémoire, réplication 2, packages Kafka/JDBC) sont dans infra/spark-defaults.conf.
   spark-client:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_client
     hostname: spark-client
     user: root
