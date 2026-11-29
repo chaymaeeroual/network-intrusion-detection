@@ -101,18 +101,37 @@ try:
 
     with patch.dict(os.environ, {"MODEL_ADAPTER": "task_c_test_adapter:transform"}):
         assert task_d.predict(parsed) is parsed
-        assert calls == [task_d.MODEL_PATH]
+        assert len(calls) == 1
 
+    task_c_message = json.loads(event("task-c", duration="Infinity"))
+    task_c_message["features"].update({
+        "Fwd Header Length": 24,
+        "Fwd Header Length.1": 36,
+        "Fwd Header Length34": 48,
+    })
+    task_c_events = task_d.parse_events(spark.createDataFrame(
+        [(json.dumps(task_c_message),)], ["message"]
+    ))
     with patch.dict(os.environ, {"MODEL_ADAPTER": "", "MODEL_MODE": "task-c"}):
-        try:
-            task_d.predict(parsed)
-            raise AssertionError("Task C mode must require an adapter")
-        except RuntimeError as error:
-            assert "MODEL_ADAPTER" in str(error)
+        with patch.object(task_d.PipelineModel, "load") as load:
+            task_d.predict(task_c_events)
+            load.assert_called_once_with(
+                os.getenv("MODEL_PATH") or task_d.TASK_C_MODEL_PATH
+            )
+            prepared = load.return_value.transform.call_args.args[0]
+    assert prepared.columns[3:] == task_d.TASK_C_FEATURES.read_text(
+        encoding="utf-8-sig"
+    ).splitlines()
+    row = prepared.first()
+    assert row["Destination Port"] == 80.0
+    assert row["Flow Duration"] is None
+    assert row["Total Fwd Packets"] is None
+    assert row["Fwd Header Length34"] == 48.0
+    assert row["Fwd Header Length55"] == 36.0
 
     print(
         "PASS: input validation, temporary model, "
-        "output contract and Task C adapter routing"
+        "output contract and Task C input preparation"
     )
 
 finally:

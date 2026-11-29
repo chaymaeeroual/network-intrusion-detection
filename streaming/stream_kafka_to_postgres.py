@@ -2,7 +2,9 @@ import importlib
 import logging
 import os
 import uuid
+from pathlib import Path
 
+from pyspark.ml import PipelineModel
 from pyspark.ml.classification import LogisticRegressionModel
 from pyspark.ml.feature import VectorAssembler
 from pyspark.sql import SparkSession
@@ -13,8 +15,10 @@ from pyspark.sql.functions import (
     from_json,
     isnan,
     lit,
+    map_contains_key,
     trim,
     try_to_timestamp,
+    when,
 )
 from pyspark.sql.types import (
     MapType,
@@ -27,7 +31,9 @@ from pyspark.sql.types import (
 KAFKA_SERVER = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "network-flows")
 
-MODEL_PATH = os.getenv("MODEL_PATH", "/opt/spark/intrusion_lr_model")
+TASK_C_MODEL_PATH = "hdfs://namenode:9000/data/models/ids_v1"
+TEMPORARY_MODEL_PATH = "/opt/spark/intrusion_lr_model"
+TASK_C_FEATURES = Path(__file__).with_name("features_ids_v1.txt")
 
 POSTGRES_URL = os.getenv(
     "POSTGRES_JDBC_URL",
@@ -39,7 +45,8 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD")
 CHECKPOINT_LOCATION = os.getenv(
     "CHECKPOINT_LOCATION",
     "hdfs://namenode:9000/network-intrusion-detection/"
-    "checkpoints/postgres-network-flows-v1",
+    "checkpoints/postgres-network-flows-"
+    + ("v1" if os.getenv("MODEL_MODE", "").lower() == "temporary" else "ids-v1"),
 )
 
 
@@ -96,17 +103,21 @@ def temporary_predictions(events, model):
 
 
 def predict(events):
+    mode = (os.getenv("MODEL_MODE") or "task-c").lower()
     adapter = os.getenv("MODEL_ADAPTER")
+    default_path = TEMPORARY_MODEL_PATH if mode == "temporary" else TASK_C_MODEL_PATH
+    model_path = os.getenv("MODEL_PATH") or default_path
 
     if adapter:
         module_name, function_name = adapter.split(":", 1)
         module = importlib.import_module(module_name)
-        return getattr(module, function_name)(events, MODEL_PATH)
+        return getattr(module, function_name)(events, model_path)
 
-    if os.getenv("MODEL_MODE", "temporary") != "temporary":
-        raise RuntimeError(
-            "Task C requires MODEL_ADAPTER=module:function"
-        )
+    if mode == "task-c":
+        model = PipelineModel.load(model_path)
+        return model.transform(task_c_inputs(events))
+    if mode != "temporary":
+        raise ValueError(f"Unknown MODEL_MODE: {mode}")
 
     print(
         "WARNING: temporary two-feature model; "
@@ -114,8 +125,30 @@ def predict(events):
         flush=True,
     )
 
-    model = LogisticRegressionModel.load(MODEL_PATH)
+    model = LogisticRegressionModel.load(model_path)
     return temporary_predictions(events, model)
+
+
+def task_c_inputs(events):
+    """Expose the fitted pipeline's numeric inputs from Task A's Kafka map."""
+    aliases = {
+        "Fwd Header Length34": "Fwd Header Length",
+        "Fwd Header Length55": "Fwd Header Length.1",
+    }
+    inputs = []
+    for name in TASK_C_FEATURES.read_text(encoding="utf-8-sig").splitlines():
+        raw_value = element_at("features", name)
+        if name in aliases:
+            # Prefer the exact contract key, even when the value is null.
+            raw_value = when(map_contains_key("features", name), raw_value).otherwise(
+                element_at("features", aliases[name])
+            )
+        value = raw_value.cast("double")
+        inputs.append(
+            when(~isnan(value) & (sql_abs(value) != float("inf")), value).alias(name)
+        )
+    # The scaler creates a vector named "features". Drop the original map here.
+    return events.select("event_id", "event_ts", "label", *inputs)
 
 
 def postgres_projection(predictions):
@@ -217,6 +250,10 @@ def main():
     )
     spark.conf.set("spark.sql.ansi.enabled", "false")
     spark.conf.set("spark.sql.legacy.timeParserPolicy", "CORRECTED")
+    if (os.getenv("MODEL_MODE") or "task-c").lower() == "task-c":
+        # Inferring constraints across all fitted imputation expressions
+        # dominated planning time for even a three-event micro-batch.
+        spark.conf.set("spark.sql.constraintPropagation.enabled", "false")
 
     try:
         source = (

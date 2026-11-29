@@ -1,3 +1,9 @@
+x-spark-image: &spark-image
+  image: ids-spark:3.5.7
+  build:
+    context: ./infra
+    dockerfile: spark.Dockerfile
+
 services:
 
   # =========================
@@ -89,7 +95,7 @@ services:
   # SPARK - MASTER
   # =========================
   spark-master:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_master
     hostname: spark-master
     command: >
@@ -97,7 +103,7 @@ services:
       org.apache.spark.deploy.master.Master
       --host spark-master
     ports:
-      - "8080:8080"
+      - "${SPARK_MASTER_UI_PORT:-8080}:8080"
       - "7077:7077"
     environment:
       SPARK_NO_DAEMONIZE: "true"
@@ -108,7 +114,7 @@ services:
   # SPARK - WORKER 1
   # =========================
   spark-worker1:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_worker1
     hostname: spark-worker1
     command: >
@@ -128,7 +134,7 @@ services:
   # SPARK - WORKER 2
   # =========================
   spark-worker2:
-    image: apache/spark:3.5.7-scala2.12-java17-python3-ubuntu
+    <<: *spark-image
     container_name: nid_spark_worker2
     hostname: spark-worker2
     command: >
