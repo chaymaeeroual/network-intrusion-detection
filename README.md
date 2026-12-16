@@ -4,155 +4,126 @@
 
 ## 1. Project Overview
 
-This academic and portfolio project aims to build a Big Data pipeline for network traffic analysis and intrusion detection.
+This academic and portfolio project builds an end-to-end Big Data pipeline for network traffic analysis and intrusion detection, using Apache Kafka, Apache Spark, HDFS and PostgreSQL, with a Streamlit dashboard.
 
-The platform is designed to support batch processing and real-time streaming using Apache Kafka, Apache Spark, HDFS and PostgreSQL.
-
-The planned reference dataset is CIC-IDS-2017, published by the Canadian Institute for Cybersecurity.
+The reference dataset is CIC-IDS-2017, published by the Canadian Institute for Cybersecurity. The task is a binary classification of network flows: `BENIGN` versus `ATTACK`.
 
 ## 2. Objectives
 
 - Ingest network traffic in batch and streaming modes.
 - Transport streaming events through Apache Kafka.
-- Store historical and processed data in HDFS.
-- Process network traffic using Apache Spark and Spark SQL.
-- Develop a binary classification model to distinguish `BENIGN` traffic from `ATTACK` traffic.
-- Integrate real-time inference using Spark Structured Streaming.
+- Store historical and processed data in HDFS (Parquet, replication factor 2).
+- Process network traffic with Apache Spark and Spark SQL.
+- Train and evaluate a binary classification model with Spark ML.
+- Run real-time inference with Spark Structured Streaming.
 - Store detection results in PostgreSQL.
-- Build a monitoring dashboard.
+- Monitor detections in a dashboard.
 
 ## 3. Architecture
 
 ```text
-                Network Traffic
-                 CIC-IDS-2017
-                       |
-              Batch / Streaming
-                       |
-                 Apache Kafka
-                       |
-                  Apache Spark
-                 /            \
-          Batch Processing   Structured Streaming
-                 |                   |
-             HDFS / Parquet     Intrusion Detection
-                                     |
-                                 PostgreSQL
-                                     |
-                                  Dashboard
+   CIC-IDS-2017 (CSV)
+          |
+   scripts/split_dataset.py      history (~90 %)          demo (~10 %)
+          |                           |                        |
+          |                    ingestion/producer.py      producer (replay)
+          |                           |                        |
+          |                       Apache Kafka  (topic network-flows)
+          |                      /                              \
+          |        ingestion/stream_to_hdfs.py            Structured Streaming
+          |                    |                         (inference, role D)
+          |             HDFS (Parquet)                            |
+          |                    |                             PostgreSQL
+          |          Spark SQL / Spark ML                         |
+          |          (batch and ML, roles B and C)           Dashboard (Streamlit)
 ```
-
-The architecture is being implemented incrementally. The current Kafka-to-Spark-to-HDFS integration test validates event transport and storage; it does not yet implement machine-learning-based intrusion detection.
 
 ## 4. Technology Stack
 
 | Component | Technology |
 |---|---|
 | Containerization | Docker and Docker Compose |
-| Event streaming | Apache Kafka |
-| Distributed storage | HDFS |
-| Distributed processing | Apache Spark |
+| Event streaming | Apache Kafka 4.1 |
+| Distributed storage | HDFS (Hadoop 3.2.1, 2 DataNodes, replication 2) |
+| Distributed processing | Apache Spark 3.5.7 (1 master, 2 workers) |
 | Data analysis | Spark SQL |
-| Storage format | Parquet (planned) |
-| Machine Learning | Spark ML (planned) |
-| Results database | PostgreSQL |
+| Storage format | Parquet |
+| Machine Learning | Spark ML |
+| Results database | PostgreSQL 16 |
+| Dashboard | Streamlit |
 | Version control | Git and GitHub |
 
 ## 5. Repository Structure
 
 ```text
 network-intrusion-detection/
-├── .gitignore
-├── .env.example
 ├── docker-compose.yml
+├── .env.example
 ├── README.md
-├── test_spark.py
-├── test_kafka_connector.py
-├── stream_kafka_to_hdfs.py
-├── stream_kafka_to_hdfs_debug.py
-└── data/
-    ├── raw/
-    └── processed/
+├── infra/
+│   ├── init.sql                 PostgreSQL tables (created at first start)
+│   └── spark-defaults.conf      Spark settings (memory, HDFS replication, connectors)
+├── ingestion/
+│   ├── schema.py                shared contract (topic, excluded columns)
+│   ├── producer.py              CSV -> Kafka
+│   ├── stream_to_hdfs.py        Kafka -> HDFS (Spark Structured Streaming)
+│   ├── verify_hdfs.py           archive check (row count, duplicates, labels)
+│   └── requirements.txt
+├── batch/                       batch analysis (Spark SQL)
+├── streaming/                   real-time inference
+├── dashboard/
+│   ├── app.py                   Streamlit dashboard
+│   ├── db.py                    PostgreSQL connection (password read from .env)
+│   ├── seed_fake_data.py        fake predictions to test the dashboard
+│   └── requirements.txt
+├── scripts/
+│   ├── split_dataset.py         history / demo split
+│   ├── submit_streaming.cmd     starts the Kafka -> HDFS job
+│   └── reset_ingestion.cmd      empties the topic, HDFS data and checkpoint
+├── tests/                       connectivity tests (Spark, Kafka connector)
+├── docs/
+│   └── features.txt             columns sent in `features` (generated by split_dataset.py)
+└── data/                        not versioned
+    ├── raw/                     original CSV files
+    └── processed/               history/ and demo.csv
 ```
 
-The structure may evolve as development progresses.
-
-**Important:** Dataset files, local environment files, checkpoints and generated data should not be committed to Git.
+**Important:** dataset files, `.env`, checkpoints and generated data must never be committed.
 
 ## 6. Prerequisites
 
-Each collaborator needs:
-
 - Git
-- Docker Desktop
-- Docker Compose support through Docker Desktop
-- Sufficient memory and disk space to run the containers
+- Docker Desktop (at least 8 GB of memory allocated; the containers use about 6 GB)
+- Python 3.10+ on the host (producer, split script, dashboard)
 
-Spark, Kafka, HDFS and PostgreSQL are provided through Docker images. Collaborators do not need to install these services manually on Windows.
-
-The first startup downloads the required images, so it may take longer than subsequent startups.
+Kafka, Spark, HDFS and PostgreSQL run in Docker. The first start downloads the images, so it takes longer.
 
 ## 7. Set Up a Local Environment
-
-### Step 1 — Clone the repository
-
-Open a terminal and run:
 
 ```cmd
 git clone https://github.com/chaymaeeroual/network-intrusion-detection.git
 cd network-intrusion-detection
-```
-
-### Step 2 — Create the local environment file
-
-Copy the example file:
-
-```cmd
 copy .env.example .env
-```
-
-Open `.env`:
-
-```cmd
 notepad .env
 ```
 
-Set a strong local development password:
-
-```dotenv
-POSTGRES_PASSWORD=YOUR_LOCAL_PASSWORD
-```
-
-Replace `YOUR_LOCAL_PASSWORD` with a password of your choice. Do not commit `.env` to Git or share it publicly.
-
-### Step 3 — Validate the Docker Compose configuration
+Set a local password for `POSTGRES_PASSWORD` in `.env`. Never commit this file.
 
 ```cmd
 docker compose config --quiet
-```
-
-If the command returns without an error, the Compose configuration passes this validation.
-
-### Step 4 — Start the services
-
-On a collaborator's own machine, run:
-
-```cmd
 docker compose up -d
-```
-
-This command is intended for setting up the collaborator's local environment, not for changing an already-running shared environment.
-
-### Step 5 — Check the containers
-
-```cmd
 docker compose ps
 ```
 
-Check the service logs if a container is not healthy:
+Expected: every container is `Up`; `nid_kafka_init` is `Exited (0)` once the topic is created. The DataNodes can stay in `health: starting` for one or two minutes.
+
+Python environment on the host:
 
 ```cmd
-docker compose logs --tail 100
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r ingestion\requirements.txt
+pip install -r dashboard\requirements.txt
 ```
 
 ## 8. Services and Ports
@@ -161,45 +132,77 @@ docker compose logs --tail 100
 |---|---:|---|
 | Spark Master UI | 8080 | Monitor the Spark cluster |
 | Spark Master | 7077 | Spark cluster connection |
-| Kafka | 9092 | Host access to Kafka |
-| HDFS NameNode UI | 9871 | Browse HDFS through the web interface |
-| PostgreSQL | 5433 | Connect to PostgreSQL from the host |
+| Spark application UI | 4040 | Running application (from `spark-client`) |
+| Kafka (from the host) | 9094 | Producer running on the host |
+| Kafka (inside Docker) | 9092 | Spark jobs and other containers use `kafka:9092` |
+| HDFS NameNode UI | 9871 | Browse HDFS |
+| PostgreSQL | 5433 | Connect from the host |
 
-The service names and internal network addresses used by applications inside Docker differ from the host ports. For example, applications running in the Compose network use `kafka:9092` for Kafka and `hdfs://namenode:9000` for HDFS.
+Inside the Compose network, applications use `kafka:9092`, `hdfs://namenode:9000`, `spark://spark-master:7077` and `postgres:5432`.
 
-Open these interfaces after starting the services:
+Interfaces: Spark http://localhost:8080 and HDFS http://localhost:9871.
 
-- Spark: http://localhost:8080
-- HDFS: http://localhost:9871
+## 9. Dataset
 
-## 9. Streaming Pipeline
+CIC-IDS-2017, `MachineLearningCVE` version (8 CSV files, one per day of capture, about 2.8 million flows). Official source: https://cicresearch.ca/CICDataset/CIC-IDS-2017/browse.php?t=1792967905994
 
-The initial streaming script is `stream_kafka_to_hdfs.py`.
+Put the CSV files in `data/raw/MachineLearningCVE/`. This version has no `Flow ID`, IP addresses or `Timestamp`, so `event_ts` is the time the event is sent (UTC).
 
-It is designed to:
+### History / demo split
 
-1. Read events from the Kafka topic `intrusion-test`.
-2. Convert the Kafka message value into a string.
-3. Write the events to HDFS using Spark Structured Streaming.
-4. Maintain a checkpoint in HDFS.
-
-The configured HDFS output path is:
-
-```text
-hdfs://namenode:9000/network-intrusion-detection/streaming-output
+```cmd
+python scripts\split_dataset.py --input data\raw\MachineLearningCVE --output data\processed
 ```
 
-The checkpoint path is:
+- `data/processed/history/`: about 90 % of each file, shuffled. Sent to Kafka and archived in HDFS (training and analysis).
+- `data/processed/demo.csv`: about 10 %, stratified by label, never used for training. Replayed during the streaming demo.
+- The seed is fixed (`--seed 42`), so every team member obtains the same split.
+- `docs/features.txt` lists the columns sent in `features`.
 
-```text
-hdfs://namenode:9000/network-intrusion-detection/checkpoint
+## 10. Ingestion Pipeline
+
+Kafka message contract (topic `network-flows`):
+
+```json
+{
+  "event_id": "uuid",
+  "event_ts": "2026-11-15 22:05:00",
+  "label": "BENIGN",
+  "features": { "Destination Port": 80.0, "Flow Duration": 100.0, "...": null }
+}
 ```
 
-**Dependency note:** Spark's Kafka source requires a compatible Spark Kafka connector. The exact `spark-submit` command and dependency resolution procedure must be documented and validated before the streaming job is considered reproducible on every collaborator's machine.
+`label` is the true label and is never a feature. `NaN` and `Infinity` are sent as `null`. In HDFS, `features` is stored as a map of strings: convert the values to numbers before training.
+
+**1. Start the Kafka to HDFS job** (separate terminal, keep it open):
+
+```cmd
+scripts\submit_streaming.cmd
+```
+
+Output: Parquet files in `hdfs://namenode:9000/data/raw/stream`, checkpoint in `hdfs://namenode:9000/data/checkpoints/stream_hdfs`.
+
+**2. Send the history:**
+
+```cmd
+python ingestion\producer.py --file data\processed\history --rate 0
+```
+
+Options: `--rate` events per second (0 = unlimited), `--limit` maximum events, `--skip` lines to skip, `--topic`, `--broker` (default `localhost:9094`). `--file` accepts one CSV or a folder.
+
+**3. Check the archive** (stop the job first with Ctrl+C):
+
+```cmd
+docker exec nid_spark_client /opt/spark/bin/spark-submit /opt/app/ingestion/verify_hdfs.py
+```
+
+The number of rows in HDFS must equal the producer's `Total envoyé`.
+
+To start over, run `scripts\reset_ingestion.cmd` (empties the topic, the HDFS data and the checkpoint).
 
 ### Task D — Distributed inference and checkpoint recovery
 
-The prediction launcher submits to `spark://spark-master:7077` in client mode, with one executor core per worker. Start the services with `docker compose up -d --build` to build the Spark image with its NumPy dependency. If host port 8080 is already in use, set `SPARK_MASTER_UI_PORT=18080` in `.env`. Initialize the agreed PostgreSQL table `intrusion_predictions` with the columns `event_id` (unique), `event_ts`, `actual_label`, and `prediction`.
+The prediction launcher submits to `spark://spark-master:7077` in client mode, with one executor core per worker. Start the services with `docker compose up -d --build` to build the Spark image with its NumPy dependency. If host port 8080 is already in use, set `SPARK_MASTER_UI_PORT=18080` in `.env`. Initialize the agreed PostgreSQL table `intrusion_predictions` with the columns `event_id` (unique), `event_ts`, `actual_label`, `prediction`, and `processed_at`.
 
 Task D loads the fitted Task C `PipelineModel` from `hdfs://namenode:9000/data/models/ids_v1` by default. The model must already be present on the HDFS cluster being used. The streaming job projects the 68 numeric inputs from the Kafka envelope. Invalid or missing values become null so the fitted median imputer can handle them. The pipeline handles imputation, assembly, and scaling. PostgreSQL keeps the original event label and the numeric prediction (`0.0 = BENIGN`, `1.0 = ATTACK`).
 
@@ -227,49 +230,52 @@ The default Task C checkpoint is `hdfs://namenode:9000/network-intrusion-detecti
 
 The [Task D validation and demonstration notes](docs/validation-partie-d.md) document the observed results with the final Task C model.
 
-## 10. Dataset
+## 11. PostgreSQL Results and Dashboard
 
-The project plans to use CIC-IDS-2017 from the Canadian Institute for Cybersecurity.
+Tables created by `infra/init.sql`: `intrusion_predictions` (one row per event: `event_id`, `event_ts`, `actual_label`, `prediction`, `processed_at`) and `batch_indicators`.
 
-Official source:
+```cmd
+streamlit run dashboard\app.py
+```
 
-https://cicresearch.ca/CICDataset/CIC-IDS-2017/browse.php?t=1792967905994
+Open http://localhost:8501. The dashboard shows alerts, the attack ratio, recall on attacks, events per minute, the confusion matrix, detection by attack type, the latest events and the batch indicators. The password is read from `.env`.
 
-The dataset has not yet been downloaded. Data exploration, quality checks, preprocessing, batch ingestion and model training will be performed in subsequent stages.
+Before the inference job writes real predictions, test the dashboard with fake data (`event_id` starting with `fake-`):
 
-Raw and processed dataset files must remain local or in an agreed data-storage location rather than being committed to Git.
+```cmd
+python dashboard\seed_fake_data.py --count 3000 --minutes 30
+python dashboard\seed_fake_data.py --clear
+```
 
-## 11. Current Progress
+## 12. Current Progress
 
-- [x] Project objectives and initial architecture defined.
-- [x] Docker Compose infrastructure configured.
-- [x] Kafka, Spark and HDFS services started.
-- [x] Kafka-to-Spark-to-HDFS integration test completed.
-- [x] Public GitHub repository created.
-- [x] Local environment file excluded from Git.
-- [ ] Finalize and validate the collaborator setup procedure.
-- [ ] Document the reproducible Spark Kafka connector submission command.
-- [ ] Download and validate CIC-IDS-2017.
-- [ ] Implement batch ingestion and processing.
-- [ ] Build and evaluate the intrusion detection model.
-- [ ] Implement real-time inference.
-- [ ] Persist detection results in PostgreSQL.
-- [ ] Develop the monitoring dashboard.
+- [x] Objectives and architecture defined.
+- [x] Docker Compose infrastructure (Kafka, Spark master and 2 workers, HDFS with 2 DataNodes and replication 2, PostgreSQL).
+- [x] Cluster validated: Spark job on both workers, HDFS `HEALTHY` with 2 replicas, PostgreSQL tables created.
+- [x] Kafka producer (folder of CSV files, rate control, UTC timestamps).
+- [x] Kafka to Spark to HDFS test validated (500 events sent, 500 rows in HDFS).
+- [x] History / demo split script.
+- [ ] Full history loaded in HDFS and checked with `verify_hdfs.py`.
+- [ ] Batch analysis (Spark SQL indicators).
+- [ ] Machine learning model trained, evaluated and saved.
+- [ ] Real-time inference written to PostgreSQL.
+- [ ] Dashboard validated on real predictions (written and tested on fake data).
+- [ ] Recovery test after a streaming job crash.
 
-## 12. Security and Collaboration
+## 13. Security and Collaboration
 
 - Never commit `.env` or real credentials.
 - Use `.env.example` to document required environment variables.
-- Review changes before pushing to the public repository.
 - Avoid committing datasets, generated files, logs or checkpoints.
 - Coordinate changes to the shared Compose configuration with the team.
 - Use feature branches for substantial development changes.
+- `docker compose down -v` deletes all volumes (HDFS, Kafka, PostgreSQL, connector cache). Use `docker compose stop` or `down` without `-v` to keep the data.
 
-## 13. Disclaimer
+## 14. Disclaimer
 
 This is an academic and portfolio project for learning Big Data engineering and network intrusion detection. Detection quality and model performance must be evaluated experimentally before any operational use.
 
-## 14. License
+## 15. License
 
 A suitable license will be selected before public distribution of the project.
 

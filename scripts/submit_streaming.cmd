@@ -1,27 +1,5 @@
-
 @echo off
-setlocal
-
-set "PROJECT_DIR=%~dp0.."
-set "PYTHON_SCRIPT=%PROJECT_DIR%\stream_kafka_to_hdfs.py"
-set "CONTAINER_SCRIPT=/opt/spark/work-dir/stream_kafka_to_hdfs.py"
-set "KAFKA_PACKAGE=org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.7"
-
-if not exist "%PYTHON_SCRIPT%" (
-    echo ERREUR : script Python introuvable :
-    echo %PYTHON_SCRIPT%
-    exit /b 1
-)
-
-echo Copie du script dans le conteneur Spark...
-docker cp "%PYTHON_SCRIPT%" nid_spark_master:%CONTAINER_SCRIPT%
-if errorlevel 1 exit /b 1
-
-echo Soumission du job Spark...
-docker exec nid_spark_master /opt/spark/bin/spark-submit ^
-    --master spark://spark-master:7077 ^
-    --deploy-mode client ^
-    --packages %KAFKA_PACKAGE% ^
-    %CONTAINER_SCRIPT%
-
-endlocal
+REM Lance le job Kafka -> HDFS dans le conteneur spark-client (le depot est monte dans /opt/app).
+REM Les reglages Spark (memoire, replication 2, packages) sont dans infra/spark-defaults.conf.
+REM Options : --max-offsets 30000 (evenements max par lot)  --trigger 10 (secondes entre deux lots)
+docker exec -it nid_spark_client /opt/spark/bin/spark-submit /opt/app/ingestion/stream_to_hdfs.py %*
