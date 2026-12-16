@@ -200,6 +200,36 @@ The number of rows in HDFS must equal the producer's `Total envoyé`.
 
 To start over, run `scripts\reset_ingestion.cmd` (empties the topic, the HDFS data and the checkpoint).
 
+### Task D — Distributed inference and checkpoint recovery
+
+The prediction launcher submits to `spark://spark-master:7077` in client mode, with one executor core per worker. Start the services with `docker compose up -d --build` to build the Spark image with its NumPy dependency. If host port 8080 is already in use, set `SPARK_MASTER_UI_PORT=18080` in `.env`. Initialize the agreed PostgreSQL table `intrusion_predictions` with the columns `event_id` (unique), `event_ts`, `actual_label`, `prediction`, and `processed_at`.
+
+Task D loads the fitted Task C `PipelineModel` from `hdfs://namenode:9000/data/models/ids_v1` by default. The model must already be present on the HDFS cluster being used. The streaming job projects the 68 numeric inputs from the Kafka envelope. Invalid or missing values become null so the fitted median imputer can handle them. The pipeline handles imputation, assembly, and scaling. PostgreSQL keeps the original event label and the numeric prediction (`0.0 = BENIGN`, `1.0 = ATTACK`).
+
+On a fresh deployment, copy the extracted model directory from the Task C deliverable into the NameNode container and upload it to HDFS. Run the upload when `/data/models/ids_v1` is absent.
+
+```powershell
+docker cp .\ids_v1 nid_namenode:/tmp/ids_v1
+docker exec nid_namenode hdfs dfs -mkdir -p /data/models
+docker exec nid_namenode hdfs dfs -put /tmp/ids_v1 /data/models/ids_v1
+docker exec nid_namenode hdfs dfs -ls /data/models/ids_v1
+Get-Content -Raw .\infra\intrusion_predictions.sql | docker exec -i nid_postgres psql -X -v ON_ERROR_STOP=1 -U intrusion_user -d intrusion_db
+```
+
+For the week 5 recovery check, use an isolated Kafka topic and PostgreSQL database. Export `POSTGRES_PASSWORD` and the isolated `KAFKA_TOPIC` and `POSTGRES_JDBC_URL`. Set a dedicated HDFS `CHECKPOINT_LOCATION`, and set `AVAILABLE_NOW=true` so each run ends after consuming available records. From the repository directory run:
+
+```cmd
+scripts\submit_predictions.cmd
+```
+
+1. Publish a small set of events and run the launcher. Check the Spark master UI for executors on the workers, the prediction rows in PostgreSQL, and the checkpoint's `metadata`, `offsets`, and `commits` on HDFS.
+2. Publish a new event and republish an existing event with its original `event_id`. Run the same command with the same checkpoint. Check that the new row appears, the previous rows are preserved, and each `event_id` still has one row.
+3. For a separate replay check, change only the checkpoint path and rerun. The query reads available history from the earliest Kafka offset. Verify that the target row count and predictions remain the same.
+
+The default Task C checkpoint is `hdfs://namenode:9000/network-intrusion-detection/checkpoints/postgres-network-flows-ids-v1` when no override is supplied. The temporary model remains available with `MODEL_MODE=temporary` and uses its previous checkpoint path by default. Existing rows are preserved by `ON CONFLICT (event_id) DO NOTHING`. Use an empty test database to verify predictions from the new model independently of older results.
+
+The [Task D validation and demonstration notes](docs/validation-partie-d.md) document the observed results with the final Task C model.
+
 ## 11. PostgreSQL Results and Dashboard
 
 Tables created by `infra/init.sql`: `intrusion_predictions` (one row per event: `event_id`, `event_ts`, `actual_label`, `prediction`, `processed_at`) and `batch_indicators`.
