@@ -1,4 +1,3 @@
-import importlib
 import logging
 import os
 import uuid
@@ -6,7 +5,7 @@ from pathlib import Path
 
 from pyspark.ml import PipelineModel
 from pyspark.ml.classification import LogisticRegressionModel
-from pyspark.ml.feature import VectorAssembler
+from pyspark.ml.feature import ImputerModel, VectorAssembler
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
     abs as sql_abs,
@@ -104,20 +103,33 @@ def temporary_predictions(events, model):
 
 def predict(events):
     mode = (os.getenv("MODEL_MODE") or "task-c").lower()
-    adapter = os.getenv("MODEL_ADAPTER")
+    if mode not in ("task-c", "temporary"):
+        raise ValueError(f"Unknown MODEL_MODE: {mode}")
+    if os.getenv("MODEL_ADAPTER"):
+        raise RuntimeError("MODEL_ADAPTER is disabled: select task-c or temporary explicitly.")
     default_path = TEMPORARY_MODEL_PATH if mode == "temporary" else TASK_C_MODEL_PATH
     model_path = os.getenv("MODEL_PATH") or default_path
 
-    if adapter:
-        module_name, function_name = adapter.split(":", 1)
-        module = importlib.import_module(module_name)
-        return getattr(module, function_name)(events, model_path)
-
     if mode == "task-c":
-        model = PipelineModel.load(model_path)
+        if model_path != TASK_C_MODEL_PATH:
+            raise RuntimeError(
+                f"Task C requires {TASK_C_MODEL_PATH}; MODEL_PATH={model_path!r} is not allowed."
+            )
+        try:
+            model = PipelineModel.load(TASK_C_MODEL_PATH)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Cannot load Task C model {TASK_C_MODEL_PATH}. "
+                "Ask Task C for the original ids_v1 PipelineModel and check HDFS. "
+                "No temporary fallback will be used."
+            ) from exc
+        expected = task_c_feature_names()
+        if not model.stages or not isinstance(model.stages[0], ImputerModel):
+            raise RuntimeError("ids_v1 does not start with the expected fitted Imputer.")
+        if list(model.stages[0].getInputCols()) != expected:
+            raise RuntimeError("ids_v1 input columns differ from the 68-feature contract.")
+        print(f"MODEL_MODE=task-c MODEL_PATH={TASK_C_MODEL_PATH} features={len(expected)}", flush=True)
         return model.transform(task_c_inputs(events))
-    if mode != "temporary":
-        raise ValueError(f"Unknown MODEL_MODE: {mode}")
 
     print(
         "WARNING: temporary two-feature model; "
@@ -129,6 +141,13 @@ def predict(events):
     return temporary_predictions(events, model)
 
 
+def task_c_feature_names():
+    names = TASK_C_FEATURES.read_text(encoding="utf-8-sig").splitlines()
+    if len(names) != 68 or len(set(names)) != 68 or any(not name.strip() for name in names):
+        raise RuntimeError("Expected exactly 68 distinct feature names in features_ids_v1.txt.")
+    return names
+
+
 def task_c_inputs(events):
     """Expose the fitted pipeline's numeric inputs from Task A's Kafka map."""
     aliases = {
@@ -136,7 +155,7 @@ def task_c_inputs(events):
         "Fwd Header Length55": "Fwd Header Length.1",
     }
     inputs = []
-    for name in TASK_C_FEATURES.read_text(encoding="utf-8-sig").splitlines():
+    for name in task_c_feature_names():
         raw_value = element_at("features", name)
         if name in aliases:
             # Prefer the exact contract key, even when the value is null.
@@ -202,15 +221,17 @@ def save_to_postgres(batch_df, batch_id):
         )
 
         connection.setAutoCommit(False)
-        statement.executeUpdate(
+        inserted = statement.executeUpdate(
             "INSERT INTO intrusion_predictions "
-            "(event_id, event_ts, actual_label, prediction) "
-            "SELECT event_id, event_ts, actual_label, prediction "
+            "(event_id, event_ts, actual_label, prediction, processed_at) "
+            "SELECT event_id, event_ts, actual_label, prediction, "
+            "(CURRENT_TIMESTAMP AT TIME ZONE 'UTC') "
             "FROM " + staging_table + " "
             "ON CONFLICT (event_id) DO NOTHING"
         )
         statement.executeUpdate("DROP TABLE " + staging_table)
         connection.commit()
+        print(f"Committed batch={batch_id} inserted={inserted}", flush=True)
 
     except Exception:
         try:
@@ -256,14 +277,19 @@ def main():
         spark.conf.set("spark.sql.constraintPropagation.enabled", "false")
 
     try:
-        source = (
+        reader = (
             spark.readStream
             .format("kafka")
             .option("kafka.bootstrap.servers", KAFKA_SERVER)
             .option("subscribe", KAFKA_TOPIC)
             .option("startingOffsets", "earliest")
-            .load()
         )
+        if os.getenv("MAX_OFFSETS_PER_TRIGGER"):
+            limit = int(os.environ["MAX_OFFSETS_PER_TRIGGER"])
+            if limit <= 0:
+                raise ValueError("MAX_OFFSETS_PER_TRIGGER must be positive.")
+            reader = reader.option("maxOffsetsPerTrigger", limit)
+        source = reader.load()
 
         messages = source.selectExpr(
             "CAST(value AS STRING) AS message"
@@ -285,7 +311,7 @@ def main():
 
         print(
             "Kafka -> Spark -> PostgreSQL started; topic="
-            + KAFKA_TOPIC,
+            + KAFKA_TOPIC + "; checkpoint=" + CHECKPOINT_LOCATION,
             flush=True,
         )
 

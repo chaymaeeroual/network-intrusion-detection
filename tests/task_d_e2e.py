@@ -7,6 +7,7 @@ Set TASK_D_TEST_WORK, POSTGRES_PASSWORD and TASK_D_SPARK_ARGS.
 Use a dedicated broker and database because the replay starts at the
 earliest offset and writes predictions for all available events.
 """
+import inspect
 import json
 import os
 from pathlib import Path
@@ -62,10 +63,18 @@ class Capture:
         real_producer.flush()
 
 
+def send_csv(csv_path):
+    """Run either the original D-branch A producer or the current main producer."""
+    if "topic" in inspect.signature(task_a.process_and_send).parameters:
+        task_a.process_and_send([str(csv_path)], Capture(), task_a.KAFKA_TOPIC, events_per_sec=0)
+    else:
+        task_a.process_and_send(str(csv_path), Capture(), events_per_sec=0)
+
+
 def rows_for(event_ids):
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT event_id, actual_label, prediction "
+            "SELECT event_id, actual_label, prediction, processed_at "
             "FROM intrusion_predictions "
             "WHERE event_id = ANY(%s)",
             (event_ids,),
@@ -128,9 +137,7 @@ try:
         "80,inf,BENIGN\n"
     )
 
-    task_a.process_and_send(
-        str(csv_path), Capture(), events_per_sec=0
-    )
+    send_csv(csv_path)
 
     assert len(captured) == 4
     valid_ids = [
@@ -155,16 +162,14 @@ try:
     assert {row[0]: row[1] for row in original} == dict(
         zip(valid_ids, ["BENIGN", "DDoS"])
     )
-    assert all(row[2] in (0.0, 1.0) for row in original)
+    assert all(row[2] in (0.0, 1.0) and row[3] is not None for row in original)
     metadata = (checkpoint / "metadata").read_text()
 
     csv_path.write_text(
         "Destination Port,Flow Duration,Label\n"
         "53,42,BENIGN\n"
     )
-    task_a.process_and_send(
-        str(csv_path), Capture(), events_per_sec=0
-    )
+    send_csv(csv_path)
 
     new_id = captured[-1]["event_id"]
     real_producer.send(task_a.KAFKA_TOPIC, captured[0]).get(timeout=30)

@@ -2,11 +2,9 @@
 import importlib.util
 import json
 import os
-import sys
-import types
 from pathlib import Path
 from urllib.parse import unquote
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from pyspark.ml.classification import LogisticRegressionModel
 from pyspark.sql import SparkSession
@@ -89,19 +87,23 @@ try:
 
     assert task_d.KAFKA_TOPIC == os.getenv("KAFKA_TOPIC", "network-flows")
 
-    fake = types.ModuleType("task_c_test_adapter")
-    calls = []
+    with patch.dict(os.environ, {"MODEL_ADAPTER": "unexpected:transform", "MODEL_MODE": "task-c"}):
+        try:
+            task_d.predict(parsed)
+        except RuntimeError as exc:
+            assert "MODEL_ADAPTER" in str(exc)
+        else:
+            raise AssertionError("Adapter bypass was accepted")
 
-    def transform(events, model_path):
-        calls.append(model_path)
-        return events
-
-    fake.transform = transform
-    sys.modules[fake.__name__] = fake
-
-    with patch.dict(os.environ, {"MODEL_ADAPTER": "task_c_test_adapter:transform"}):
-        assert task_d.predict(parsed) is parsed
-        assert len(calls) == 1
+    with patch.dict(os.environ, {"MODEL_ADAPTER": "", "MODEL_MODE": "task-c", "MODEL_PATH": ""}):
+        with patch.object(task_d.PipelineModel, "load", side_effect=OSError("missing")):
+            try:
+                task_d.predict(parsed)
+            except RuntimeError as exc:
+                assert task_d.TASK_C_MODEL_PATH in str(exc)
+                assert "No temporary fallback" in str(exc)
+            else:
+                raise AssertionError("Missing model was accepted")
 
     task_c_message = json.loads(event("task-c", duration="Infinity"))
     task_c_message["features"].update({
@@ -112,11 +114,14 @@ try:
     task_c_events = task_d.parse_events(spark.createDataFrame(
         [(json.dumps(task_c_message),)], ["message"]
     ))
-    with patch.dict(os.environ, {"MODEL_ADAPTER": "", "MODEL_MODE": "task-c"}):
+    with patch.dict(os.environ, {"MODEL_ADAPTER": "", "MODEL_MODE": "task-c", "MODEL_PATH": ""}):
         with patch.object(task_d.PipelineModel, "load") as load:
+            stage = MagicMock(spec=task_d.ImputerModel)
+            stage.getInputCols.return_value = task_d.task_c_feature_names()
+            load.return_value.stages = [stage]
             task_d.predict(task_c_events)
             load.assert_called_once_with(
-                os.getenv("MODEL_PATH") or task_d.TASK_C_MODEL_PATH
+                task_d.TASK_C_MODEL_PATH
             )
             prepared = load.return_value.transform.call_args.args[0]
     assert prepared.columns[3:] == task_d.TASK_C_FEATURES.read_text(
