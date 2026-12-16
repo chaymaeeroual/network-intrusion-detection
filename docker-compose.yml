@@ -127,10 +127,11 @@ services:
       org.apache.spark.deploy.master.Master
       --host spark-master
     ports:
-      - "${SPARK_MASTER_UI_PORT:-8080}:8080"   # UI Spark : http://localhost:8080
+
       - "7077:7077"
     environment:
       SPARK_NO_DAEMONIZE: "true"
+      SPARK_LOCAL_HOSTNAME: spark-master
     mem_limit: 768m
     restart: unless-stopped
 
