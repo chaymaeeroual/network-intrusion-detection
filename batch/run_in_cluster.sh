@@ -12,7 +12,9 @@ set -euo pipefail
 STEP="${1:?usage: run_in_cluster.sh clean|indicators|pgtest|latency}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
-export RAW_HDFS_PATH="${RAW_HDFS_PATH:-hdfs://namenode:9000/data/raw/flows}"
+export RAW_FORMAT="${RAW_FORMAT:-csv}"
+
+export RAW_HDFS_PATH="${RAW_HDFS_PATH:-hdfs://namenode:9000/data/raw/flows.csv}"
 export CLEAN_HDFS_PATH="${CLEAN_HDFS_PATH:-hdfs://namenode:9000/data/processed/flows_clean}"
 export JDBC_URL="${JDBC_URL:-jdbc:postgresql://postgres:5432/intrusion_db}"
 export JDBC_USER="${JDBC_USER:-intrusion_user}"

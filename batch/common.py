@@ -6,6 +6,7 @@ from pyspark.sql import SparkSession, functions as F, types as T
 
 RAW_PATH = os.getenv("RAW_HDFS_PATH", "hdfs://namenode:9000/data/raw/flows.csv")
 CLEAN_PATH = os.getenv("CLEAN_HDFS_PATH", "hdfs://namenode:9000/data/processed/flows_clean")
+RAW_FORMAT = os.getenv("RAW_FORMAT", "csv").lower()
 JDBC_URL = os.getenv("JDBC_URL", "jdbc:postgresql://postgres:5432/intrusion_db")
 JDBC_USER = os.getenv("JDBC_USER", "intrusion_user")
 JDBC_PASSWORD = os.getenv("JDBC_PASSWORD", "")
@@ -83,3 +84,26 @@ def jdbc_options():
         "password": JDBC_PASSWORD,
         "driver": JDBC_DRIVER,
     }
+def read_raw_dataframe(spark, path):
+    """Lit la source brute selon RAW_FORMAT : 'csv' (historique validé)
+    ou 'parquet' (archive streaming A : enveloppe + map features)."""
+    if RAW_FORMAT != "parquet":
+        return read_csv_with_safe_headers(spark, path)
+    df = spark.read.parquet(path)
+    keys = sorted(
+        r[0]
+        for r in df.select(F.explode(F.map_keys("features")))
+        .distinct()
+        .collect()
+    )
+    if not keys:
+        raise ValueError(f"Aucune feature dans l'archive Parquet : {path}")
+    renames = {"Fwd Header Length.1": "fwd_header_length_2"}
+    names, seen, cols = ["label"], {}, [F.col("label")]
+    for k in keys:
+        base = renames.get(k, normalize_name(k))
+        seen[base] = seen.get(base, 0) + 1
+        name = base if seen[base] == 1 else f"{base}_{seen[base]}"
+        names.append(name)
+        cols.append(F.element_at("features", k).alias(name))
+    return df.select(*cols).cache(), names, keys

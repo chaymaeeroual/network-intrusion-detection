@@ -10,7 +10,7 @@ from pyspark.sql import functions as F
 
 from common import (
     NON_NUMERIC, RAW_PATH, CLEAN_PATH,
-    make_spark, read_csv_with_safe_headers, clean_dataframe,
+    make_spark, read_raw_dataframe, clean_dataframe,
 )
 
 
@@ -32,7 +32,7 @@ def invalid_value_report(raw, names):
 def main():
     spark = make_spark("TaskB-Clean-Historical-Flows")
     try:
-        raw, names, original = read_csv_with_safe_headers(spark, RAW_PATH)
+        raw, names, original = read_raw_dataframe(spark, RAW_PATH)
         before, invalid = invalid_value_report(raw, names)
 
         cleaned = clean_dataframe(raw)
