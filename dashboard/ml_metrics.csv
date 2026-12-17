@@ -1,0 +1,2 @@
+modele,accuracy,precision,recall,f1,precision_attack,recall_attack,f1_attack
+ids_v1 (GBT),0.99895,,,,0.99795,0.99877,0.99836
