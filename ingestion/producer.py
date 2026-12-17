@@ -24,7 +24,10 @@ def create_producer(bootstrap_servers):
         bootstrap_servers=bootstrap_servers,
         value_serializer=lambda v: json.dumps(v).encode("utf-8"),
         acks="all",
-        retries=3,
+        retries=10,
+        linger_ms=20,
+        request_timeout_ms=60000,
+        max_block_ms=120000,
     )
 
 
@@ -73,6 +76,17 @@ def process_and_send(files, producer, topic, events_per_sec=100, limit=None, ski
     labels = Counter()
     start_time = time.time()
 
+    # Suivi des accusés de réception de Kafka : sans cela, un message perdu est silencieux.
+    stats = {"acked": 0, "failed": 0, "first_error": None}
+
+    def on_ok(_metadata):
+        stats["acked"] += 1
+
+    def on_err(exc):
+        stats["failed"] += 1
+        if stats["first_error"] is None:
+            stats["first_error"] = repr(exc)
+
     for row in iter_rows(files, skip):
         if limit is not None and sent >= limit:
             break
@@ -88,7 +102,12 @@ def process_and_send(files, producer, topic, events_per_sec=100, limit=None, ski
         features = {c: clean_value(v) for c, v in row.items() if c not in COLS_TO_EXCLUDE}
 
         # 5. Envoi
-        producer.send(topic, {"event_id": event_id, "event_ts": event_ts, "label": label, "features": features})
+        # Contre-pression : on ne laisse pas plus de 20 000 messages en attente d'accusé
+        while sent - stats["acked"] - stats["failed"] > 20000:
+            time.sleep(0.01)
+        future = producer.send(topic, {"event_id": event_id, "event_ts": event_ts, "label": label, "features": features})
+        future.add_callback(on_ok)
+        future.add_errback(on_err)
         sent += 1
         labels[label] += 1
 
@@ -104,9 +123,12 @@ def process_and_send(files, producer, topic, events_per_sec=100, limit=None, ski
 
     producer.flush()
     print(f"Terminé ! Total envoyé : {sent} événements.")
+    print(f"Confirmés par Kafka : {stats['acked']} | Échecs : {stats['failed']}")
+    if stats["failed"] or stats["acked"] != sent:
+        print(f"ATTENTION : {sent - stats['acked']} événements non confirmés. Première erreur : {stats['first_error']}")
     for label, n in labels.most_common():
         print(f"  {label}: {n}")
-    return sent
+    return sent if stats["acked"] == sent else -1
 
 
 if __name__ == "__main__":
@@ -122,7 +144,11 @@ if __name__ == "__main__":
     try:
         csv_files = list_csv_files(args.file)
         producer = create_producer(args.broker)
-        process_and_send(csv_files, producer, args.topic, args.rate, args.limit, args.skip)
+        result = process_and_send(csv_files, producer, args.topic, args.rate, args.limit, args.skip)
+        if result < 0:
+            sys.exit(2)
+    except SystemExit:
+        raise
     except Exception as e:
         print(f"Erreur : {e}")
         print("Vérifie que le cluster Docker (Kafka) est lancé et que le chemin du CSV est correct.")

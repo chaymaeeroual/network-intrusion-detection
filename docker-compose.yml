@@ -127,10 +127,11 @@ services:
       org.apache.spark.deploy.master.Master
       --host spark-master
     ports:
-      - "${SPARK_MASTER_UI_PORT:-8080}:8080"   # UI Spark : http://localhost:8080
+
       - "7077:7077"
     environment:
       SPARK_NO_DAEMONIZE: "true"
+      SPARK_LOCAL_HOSTNAME: spark-master
     mem_limit: 768m
     restart: unless-stopped
 
@@ -175,12 +176,9 @@ services:
     restart: unless-stopped
 
   # =========================
-  # SPARK - CLIENT (là où tournent les drivers)
+  # SPARK - CLIENT 
   # =========================
-  # Les jobs se lancent ici :
-  #   docker exec nid_spark_client /opt/spark/bin/spark-submit /opt/app/ingestion/stream_to_hdfs.py
-  # Le dépôt est monté dans /opt/app : plus besoin de docker cp.
-  # Les réglages (mémoire, réplication 2, packages Kafka/JDBC) sont dans infra/spark-defaults.conf.
+  
   spark-client:
     <<: *spark-image
     container_name: nid_spark_client
