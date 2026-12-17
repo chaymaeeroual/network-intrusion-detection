@@ -160,7 +160,7 @@ def live():
             index=["Réel : normal", "Réel : attaque"],
             columns=["Prédit : normal", "Prédit : attaque"],
         )
-        st.dataframe(matrix, width="stretch")
+        st.dataframe(matrix, use_container_width=True)
         st.caption(
             f"Précision : {pct(precision)}. Faux négatifs (attaques manquées) : {s['fn']}. "
             f"Faux positifs (fausses alertes) : {s['fp']}."
@@ -169,7 +169,7 @@ def live():
         st.subheader("Détection par type de trafic")
         types = by_label.rename(columns={"actual_label": "Vrai label", "events": "Événements", "flagged": "Classés attaque"})
         types["% classés attaque"] = (types["Classés attaque"] / types["Événements"] * 100).round(1)
-        st.dataframe(types, width="stretch", hide_index=True)
+        st.dataframe(types, use_container_width=True, hide_index=True)
         st.caption("Pour BENIGN, un pourcentage bas est le bon résultat ; pour une attaque, un pourcentage haut.")
 
     # ---- derniers événements
@@ -182,7 +182,7 @@ def live():
             alerts[["processed_at", "event_id", "actual_label", "prediction"]].rename(
                 columns={"processed_at": "Traité à (UTC)", "event_id": "Événement", "actual_label": "Vrai label", "prediction": "Prédiction"}
             ),
-            width="stretch",
+            use_container_width=True,
             hide_index=True,
         )
 
@@ -194,7 +194,7 @@ def live():
             columns={"processed_at": "Traité à (UTC)", "event_id": "Événement", "actual_label": "Vrai label",
                      "prediction": "Prédiction", "delay_s": "Délai (s)"}
         ),
-        width="stretch",
+        use_container_width=True,
         hide_index=True,
     )
 
@@ -209,7 +209,7 @@ def live():
         else:
             st.dataframe(
                 batch.rename(columns={"indicator_name": "Indicateur", "indicator_value": "Valeur", "updated_at": "Mis à jour"}),
-                width="stretch",
+                use_container_width=True,
                 hide_index=True,
             )
 
