@@ -1,15 +1,3 @@
-# dashboard/app.py
-"""Tableau de bord Streamlit : détection d'intrusions réseau en temps réel.
-
-Lecture seule sur PostgreSQL (tables intrusion_predictions et batch_indicators).
-
-Lancement depuis la racine du dépôt, cluster Docker démarré :
-  pip install -r dashboard/requirements.txt
-  streamlit run dashboard/app.py
-
-Avant que le job d'inférence (D) écrive de vraies prédictions, on peut tester avec des données fictives :
-  python dashboard/seed_fake_data.py --count 3000 --minutes 30
-"""
 import pandas as pd
 import streamlit as st
 from sqlalchemy import text
