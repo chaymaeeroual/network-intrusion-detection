@@ -176,12 +176,9 @@ services:
     restart: unless-stopped
 
   # =========================
-  # SPARK - CLIENT (là où tournent les drivers)
+  # SPARK - CLIENT 
   # =========================
-  # Les jobs se lancent ici :
-  #   docker exec nid_spark_client /opt/spark/bin/spark-submit /opt/app/ingestion/stream_to_hdfs.py
-  # Le dépôt est monté dans /opt/app : plus besoin de docker cp.
-  # Les réglages (mémoire, réplication 2, packages Kafka/JDBC) sont dans infra/spark-defaults.conf.
+  
   spark-client:
     <<: *spark-image
     container_name: nid_spark_client
